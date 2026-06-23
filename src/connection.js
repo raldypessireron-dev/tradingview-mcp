@@ -77,6 +77,18 @@ export async function connect() {
       await client.Page.enable();
       await client.DOM.enable();
 
+      // Prevent TradingView from detecting automation (avoids read-only mode).
+      // navigator.webdriver=true is set by Chromium when CDP is active; TV uses it
+      // to enter a restricted/read-only mode as a security measure.
+      try {
+        await client.Page.addScriptToEvaluateOnNewDocument({
+          source: 'Object.defineProperty(navigator,"webdriver",{get:()=>undefined})',
+        });
+        await client.Runtime.evaluate({
+          expression: 'Object.defineProperty(navigator,"webdriver",{get:()=>undefined})',
+        });
+      } catch { /* non-fatal */ }
+
       return client;
     } catch (err) {
       lastError = err;

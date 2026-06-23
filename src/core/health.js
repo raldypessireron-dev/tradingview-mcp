@@ -189,6 +189,20 @@ export async function launch({ port, kill_existing } = {}) {
     if (p && existsSync(p)) { tvPath = p; break; }
   }
 
+  if (!tvPath && platform === 'win32') {
+    // MSIX / Windows Store install — use Get-AppxPackage to find install location
+    try {
+      const installLoc = execSync(
+        'powershell -NoProfile -Command "(Get-AppxPackage -Name TradingView.Desktop).InstallLocation"',
+        { timeout: 6000 }
+      ).toString().trim();
+      if (installLoc) {
+        const candidate = `${installLoc}\\TradingView.exe`;
+        if (existsSync(candidate)) tvPath = candidate;
+      }
+    } catch { /* ignore */ }
+  }
+
   if (!tvPath) {
     try {
       const cmd = platform === 'win32' ? 'where TradingView.exe' : 'which tradingview';
@@ -219,8 +233,30 @@ export async function launch({ port, kill_existing } = {}) {
     } catch { /* may not be running */ }
   }
 
-  const child = spawn(tvPath, [`--remote-debugging-port=${cdpPort}`], { detached: true, stdio: 'ignore' });
-  child.unref();
+  // Extra flags: disable automation detection so TradingView doesn't enter read-only mode
+  // when CDP is connected (TradingView checks navigator.webdriver / automation-controlled).
+  const launchArgs = [
+    `--remote-debugging-port=${cdpPort}`,
+    '--disable-blink-features=AutomationControlled',
+    '--disable-infobars',
+    '--no-first-run',
+  ];
+
+  let child;
+  if (platform === 'win32' && tvPath.toLowerCase().includes('windowsapps')) {
+    // MSIX apps in WindowsApps require PowerShell Start-Process (not Node spawn).
+    // Spawning the exe directly from Node bypasses MSIX activation and may fail
+    // silently or run without user context (no auth = read-only).
+    const argStr = launchArgs.join(' ');
+    const tvPathPs = tvPath.replace(/'/g, "''");
+    execSync(
+      `powershell -NoProfile -Command "Start-Process -FilePath '${tvPathPs}' -ArgumentList '${argStr}'"`,
+      { timeout: 10000 }
+    );
+  } else {
+    child = spawn(tvPath, launchArgs, { detached: true, stdio: 'ignore' });
+    child.unref();
+  }
 
   for (let i = 0; i < 15; i++) {
     await new Promise(r => setTimeout(r, 1000));
@@ -236,7 +272,7 @@ export async function launch({ port, kill_existing } = {}) {
       if (ready) {
         const info = JSON.parse(ready);
         return {
-          success: true, platform, binary: tvPath, pid: child.pid,
+          success: true, platform, binary: tvPath, pid: child?.pid ?? null,
           cdp_port: cdpPort, cdp_url: `http://localhost:${cdpPort}`,
           browser: info.Browser, user_agent: info['User-Agent'],
         };
@@ -245,7 +281,7 @@ export async function launch({ port, kill_existing } = {}) {
   }
 
   return {
-    success: true, platform, binary: tvPath, pid: child.pid, cdp_port: cdpPort, cdp_ready: false,
+    success: true, platform, binary: tvPath, pid: child?.pid ?? null, cdp_port: cdpPort, cdp_ready: false,
     warning: 'TradingView launched but CDP not responding yet. It may still be loading. Try tv_health_check in a few seconds.',
   };
 }
